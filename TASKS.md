@@ -16,8 +16,9 @@
       - the display shows the spectrum, Hz axes and the mode lines on its peaks, and they
         move with OBJECT, PITCH and TRANSPOSE;
       - dragging the PITCH line sets PITCH;
-      - the layout of N10: object name over the display changes with OBJECT; TRANSPOSE
-        shows and edits as a number; the three color groups; knob sizes fill their cells;
+      - the layout of N10 and N11: the tiles show, the display's tile is near-black (N11's
+        assumption); knobs gray with colored arcs; names gray, just under their knobs;
+        object name over the display changes with OBJECT; TRANSPOSE shows "0 st" and edits;
       - colors and sizes look right next to Polymer and Freq Shifter+.
 
 ## Next

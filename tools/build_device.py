@@ -38,7 +38,7 @@ TAGS = 'resonator modal physical modelling'
 DEVICE_UUID = str(uuid.uuid5(uuid.NAMESPACE_URL, 'softsystems:bitwig-device:modal'))
 
 # Units (Bitwig's own codes, decimal_value_type unit#296; DECISIONS.md N5).
-UNIT_NONE, UNIT_PERCENT, UNIT_DECIBEL, UNIT_HERTZ, UNIT_SEMITONES_RELATIVE = 0, 1, 2, 4, 10
+UNIT_NONE, UNIT_PERCENT, UNIT_DECIBEL, UNIT_HERTZ, UNIT_SEMITONES = 0, 1, 2, 4, 5
 # Domains (domain#294, engine_domain#295): linear passes the value as it is; pitch keeps a
 # MIDI note number and shows it in Hz (N8).
 DOMAIN_LINEAR, DOMAIN_DECIBEL, DOMAIN_PITCH = 0, 1, 2
@@ -192,15 +192,18 @@ def layout(x, y, w, h) -> Obj:
             .add('width#6217', 'Int16', w).add('height#6218', 'Int16', h))
 
 
-# Knob cells, as published devices that render like Bitwig's own size them (Orbit): a
-# knob without a title, its name in a label right under it.
-KNOB_LARGE = (3, 25, 18)   # knob_size, cell width, cell height
-KNOB_SMALL = (2, 17, 13)
+# Knob cells: a knob without a title, its name in a label under it (as Orbit). Bitwig draws
+# the knob at the top of its cell (measured in Bitwig: a size-2 ring is 11 units across,
+# its centre 5.4 under the cell's top; size 3, 15 across, 8.3 under). Bitwig's own devices
+# put the name just under the ring, in its open bottom (Freq Shifter+: 6.2 under a small
+# knob's centre), so the label sits over the cell's empty bottom rows.
+KNOB_LARGE = (3, 25, 18, 15)   # knob_size, cell width, cell height, label's y in the cell
+KNOB_SMALL = (2, 17, 12, 10)
 LABEL_H = 4
 
 
 def knob(atom: Obj, tooltip: str, x: int, y: int, size: tuple, pie_color: int) -> Obj:
-    code, w, h = size
+    code, w, h, _ = size
     return (Obj(1687, 'knob_panel_item')
             .add('layout_settings#6226', 'Object', layout(x, y, w, h))
             .add('is_visible#6309', 'Bool', True).add('is_enabled#6310', 'Bool', True)
@@ -210,8 +213,8 @@ def knob(atom: Obj, tooltip: str, x: int, y: int, size: tuple, pie_color: int) -
             .add('knob_size#6223', 'Byte', code)
             .add('show_value_popup#10569', 'Bool', True)
             .add('attribute_id#11012', 'Int16', 712)  # the atom's value#712
-            .add('knob_style#7055', 'Byte', 3)
-            .add('label_color#7056', 'Int16', COLOR_TEXT).add('pie_color#7057', 'Int16', pie_color))
+            # no knob_style: the default draws Bitwig's own knob (style 3 is a black body)
+            .add('pie_color#7057', 'Int16', pie_color))
 
 
 def label(text: str, x: int, y: int, w: int, h: int = LABEL_H, color: int = 6) -> Obj:
@@ -234,6 +237,28 @@ def number_field(atom: Obj, tooltip: str, x: int, y: int, w: int, color: int) ->
             .add('color#7526', 'Int16', color)
             .add('text_alignment#10029', 'Byte', 1)
             .add('value_text#10034', 'String', ''))
+
+
+def drawing(source: str, ident: str) -> Obj:
+    """A panel drawing component: SkSL `source` with Bitwig's entry point
+    `half4 main(float2 fragCoord)`; its nine inputs are left unconnected."""
+    return (Obj(5512, '')
+            .add('settings#6194', 'Object', component_settings([connection(None) for _ in range(9)]))
+            .add('channel_count#607', 'Byte', 0)
+            .add('name#374', 'String', '')
+            .add('prevent_parent_from_sleeping#11002', 'Bool', False)
+            .add('preset_identifier#701', 'String', ident)
+            .add('#16316', 'WideString', source))
+
+
+def drawing_item(component: Obj, w: int, h: int) -> Obj:
+    """The drawing, under the whole panel: first in the root's items, so it paints first."""
+    return (Obj(5517, '')
+            .add('layout_settings#6226', 'Object', layout(0, 0, w, h))
+            .add('is_visible#6309', 'Bool', True).add('is_enabled#6310', 'Bool', True)
+            .add('tooltip_text#6867', 'String', '')
+            .add('help_id#10543', 'String', '').add('help_location#10546', 'Byte', 0)
+            .add('data_model#6220', 'ObjectRef', component))
 
 
 def stacked() -> Obj:
@@ -337,33 +362,42 @@ PARAMS = [
     Param('DRIVE', 'Drive', -24.0, 24.0, 0.0, UNIT_DECIBEL, 1, ORIGIN_CENTER),
     Param('LEVEL', 'Level', -24.0, 24.0, 0.0, UNIT_DECIBEL, 1, ORIGIN_CENTER),
     Param('MIX', 'Mix', 0.0, 1.0, 1.0, UNIT_PERCENT, 1),
-    Param('TRANSPOSE', 'Transpose', -24.0, 24.0, 0.0, UNIT_SEMITONES_RELATIVE, 0, ORIGIN_CENTER),
+    Param('TRANSPOSE', 'Transpose', -24.0, 24.0, 0.0, UNIT_SEMITONES, 0, ORIGIN_CENTER),
 ]
 NITRO_INPUTS = ['in'] + [p.ident.lower() for p in PARAMS]
 N_MODES = 17
 
-# The panel, in grid units (a device panel is 53 high). Display on top, OBJECT under it,
-# then two titled sections. Colors are Bitwig's palette indices: PITCH's knob and its line
-# in the display share one.
-# Bitwig's palette, as seen rendered in published devices (Rivet, FILAR, Orbit): 0 red,
-# 1 orange, 6 light gray (the default text), 8 dim gray, 11 teal.
-RED, ORANGE, GRAY, DIM, TEAL = 0, 1, 6, 8, 11
+# Bitwig's palette, as rendered in published devices (FILAR, Rivet, Orbit): 0 red,
+# 1 orange (#db8542), 6 white, 8 gray (#b8b8b8, the gray of Bitwig's own knob names),
+# 11 teal (#66ccc2).
+RED, ORANGE, WHITE, GRAY, TEAL = 0, 1, 6, 8, 11
 COLOR_TEXT = GRAY
 
 # The panel, in grid units (a device panel is 53 high), laid out as Bitwig's own devices
-# are (Polymer, Freq Shifter+): the display on the left with the object's name over it,
-# then a column of two large knobs and two columns of three small ones. One color per
-# group: tuning orange, the body teal, the output red (N10).
-PANEL_W, PANEL_H = 124, 53
+# are (Freq Shifter+, Polymer; N10, N11): dark tiles on the panel's gray, one per group of
+# controls; the display in a near-black tile with the object's name over it, then a tile
+# of two large knobs and two tiles of three small ones. One color per group: tuning
+# orange, the body teal, the output red.
+PANEL_W, PANEL_H = 122, 53
 DISPLAY = (1, 5, 58, 47)
 HEADER_Y = 1
 X_HI = round(note(20_000.0), 4)             # modes ring up to 20 kHz: the display shows them
 DB_LO, DB_HI = -96.0, 6.0                   # the display's level axis
-LARGE_COLUMN = (61, [('PITCH', 2), ('DECAY', 27)], ORANGE)
-SMALL_COLUMNS = [(88, ['OBJECT', 'MATERIAL', 'POSITION'], TEAL),
-                 (106, ['DRIVE', 'LEVEL', 'MIX'], RED)]
-SMALL_STEP = 17                             # knob 13 + label 4
-COLOR_SPECTRUM, COLOR_MODES, COLOR_PITCH_LINE = DIM, ORANGE, GRAY
+LARGE_COLUMN = (60, [('PITCH', 6), ('DECAY', 29)], ORANGE)
+SMALL_COLUMNS = [(86, ['OBJECT', 'MATERIAL', 'POSITION'], TEAL),
+                 (104, ['DRIVE', 'LEVEL', 'MIX'], RED)]
+SMALL_TOP, SMALL_STEP = 4, 17               # knob centres 9.4, 26.4, 43.4: Freq Shifter+'s rows
+COLOR_SPECTRUM, COLOR_MODES, COLOR_PITCH_LINE = GRAY, ORANGE, WHITE
+
+# The tiles, measured on Freq Shifter+ in Bitwig: tiles #171717 (the display's #0a0a0a) on
+# the panel's #282828, 0.7 unit apart and from the edges, corners about 0.3 unit. Each tile
+# is the cells it holds (x0, y0, x1, y1) and 0.15 unit more on every side.
+PANEL_GRAY, TILE_GRAY, WELL_GRAY = 0x28, 0x17, 0x0a
+TILES = [((1, 1, 59, 52), WELL_GRAY),       # display
+         ((60, 1, 85, 52), TILE_GRAY),      # Pitch, Decay
+         ((86, 1, 103, 52), TILE_GRAY),     # Object, Material, Position
+         ((104, 1, 121, 52), TILE_GRAY)]    # Drive, Level, Mix
+TILE_PAD, TILE_RADIUS = 0.15, 0.3
 OBJECT_TITLES = ['Membrane', 'Drum', 'Plate', 'String', 'Bar', 'Marimba']
 
 
@@ -445,6 +479,42 @@ def check_expressions(main_panel: Obj) -> int:
     return compared
 
 
+def backdrop_source() -> str:
+    """The SkSL that paints the panel's gray and its tiles, in grid units."""
+    def f(v: float) -> str:
+        return f'{v:.4f}'
+    def gray(level: int) -> str:
+        v = f(level / 255)
+        return f'float3({v}, {v}, {v})'
+    lines = [
+        "// MODAL's backdrop: Bitwig's tiles (Freq Shifter+'s, N11) under the native widgets.",
+        f'// In the panel\'s grid units, {PANEL_W} x {PANEL_H}.',
+        '// Declared as published devices declare them; unused here.',
+        'uniform float4 audioLow;',
+        'uniform float4 audioMedium;',
+        '',
+        'float box(float2 p, float4 r, float radius) {',
+        '    float2 c = (r.xy + r.zw) * .5;',
+        '    float2 q = abs(p - c) - (r.zw - r.xy) * .5 + radius;',
+        '    return length(max(q, 0.)) + min(max(q.x, q.y), 0.) - radius;',
+        '}',
+        '',
+        'float coverage(float distance, float pixel) {',
+        '    return 1. - smoothstep(-pixel * .5, pixel * .5, distance);',
+        '}',
+        '',
+        'half4 main(float2 fragCoord) {',
+        f'    float2 p = fragCoord / iResolution.xy * float2({f(PANEL_W)}, {f(PANEL_H)});',
+        f'    float pixel = max({f(PANEL_W)} / iResolution.x, {f(PANEL_H)} / iResolution.y);',
+        f'    float3 col = {gray(PANEL_GRAY)};',
+    ]
+    for (x0, y0, x1, y1), level in TILES:
+        r = ', '.join(f(v) for v in (x0 - TILE_PAD, y0 - TILE_PAD, x1 + TILE_PAD, y1 + TILE_PAD))
+        lines.append(f'    col = mix(col, {gray(level)}, coverage(box(p, float4({r}), {f(TILE_RADIUS)}), pixel));')
+    lines += ['    return half4(col, 1.);', '}', '']
+    return '\n'.join(lines)
+
+
 def display(layers: list) -> Obj:
     x, y, w, h = DISPLAY
     return (Obj(1804, 'display_panel_item')
@@ -463,7 +533,7 @@ def display(layers: list) -> Obj:
             .add('bottom_margin_visible#10292', 'Bool', True))
 
 
-def panel(atoms: dict, analyser: Obj) -> Obj:
+def panel(atoms: dict, analyser: Obj, backdrop: Obj) -> Obj:
     table = ratios()
     expressions = []
 
@@ -481,7 +551,7 @@ def panel(atoms: dict, analyser: Obj) -> Obj:
     pitch_line = handle_line(atoms['PITCH'], 'Pitch: drag to tune', 57.0, COLOR_PITCH_LINE)
     layers.append(pitch_line)
     expressions.append(expression('PITCH', pitch_line, ATTR_LINE_OFFSET))
-    items = [display(layers)]
+    items = [drawing_item(backdrop, PANEL_W, PANEL_H), display(layers)]
 
     # over the display: the nearest object's name (one label each, shown by OBJECT, as
     # Stutter shows its labels) and TRANSPOSE as a number, as Polymer's "0.00 st"
@@ -495,16 +565,16 @@ def panel(atoms: dict, analyser: Obj) -> Obj:
 
     by_ident = {p.ident: p for p in PARAMS}
     x, column, color = LARGE_COLUMN
-    _, w, h = KNOB_LARGE
+    _, w, _, under = KNOB_LARGE
     for ident, y in column:
         p = by_ident[ident]
-        items += [knob(atoms[ident], p.name, x, y, KNOB_LARGE, color), label(p.name, x, y + h, w)]
-    _, w, h = KNOB_SMALL
+        items += [knob(atoms[ident], p.name, x, y, KNOB_LARGE, color), label(p.name, x, y + under, w, color=COLOR_TEXT)]
+    _, w, _, under = KNOB_SMALL
     for x, column, color in SMALL_COLUMNS:
         for k, ident in enumerate(column):
             p = by_ident[ident]
-            y = 1 + k * SMALL_STEP
-            items += [knob(atoms[ident], p.name, x, y, KNOB_SMALL, color), label(p.name, x, y + h, w)]
+            y = SMALL_TOP + k * SMALL_STEP
+            items += [knob(atoms[ident], p.name, x, y, KNOB_SMALL, color), label(p.name, x, y + under, w, color=COLOR_TEXT)]
 
     grid = (Obj(1681, 'grid_panel_item')
             .add('layout_settings#6226', 'NullObject')
@@ -545,14 +615,15 @@ def device(code_storage: bytes) -> tuple[Obj, Obj]:
 
     # the output's spectrum, for the display (the analyser only listens)
     analyser = spectrum_analyser(nitro, 'Out')
-    main_panel = panel(atoms, analyser)
+    backdrop = drawing(backdrop_source(), 'MODAL_BACKDROP')
+    main_panel = panel(atoms, analyser, backdrop)
 
     out = (Obj(50, 'proxy_out_port_component')
            .add('settings#6194', 'Object', component_settings([connection(nitro)], x=640, y=80))
            .add('port#301', 'Object', audio_port(' Audio in (PARENT)', True)))
 
     body = (Obj(151, 'device_contents')
-            .add('child_components#173', 'ObjectList', [source, delay, *atoms.values(), nitro, analyser])
+            .add('child_components#173', 'ObjectList', [source, delay, *atoms.values(), nitro, analyser, backdrop])
             .add('panels#6213', 'ObjectList', [main_panel])
             # the audio proxy first, then the note proxy (Bitwig expects both)
             .add('proxy_in_ports#177', 'ObjectList', [audio_in, proxy_in(note_port())])

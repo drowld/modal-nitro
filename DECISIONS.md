@@ -141,3 +141,36 @@ Polymer and Freq Shifter+, and uses only widget settings seen rendered in publis
   0 red, 1 orange, 6 light gray, 8 dim gray, 11 teal.
 - Unverified until seen in Bitwig: how a size-2 knob fills a 13-high cell, and the
   spectrum's color 8 (the palette was checked on labels, arcs and lines, not spectra).
+- Seen in Bitwig, the owner's screenshot: knobs black, names white and far under their
+  knobs, no tiles, TRANSPOSE "−∞ st". Fixed in N11, which also corrects the palette above
+  (6 is white, 8 is gray).
+
+## N11. Tiles, Bitwig's own knob, gray names (2026-12-14)
+
+Measured on the owner's screenshot of N10's panel in Bitwig 6.1, beside Freq Shifter+,
+Polymer and Freq Split:
+
+- Bitwig's devices put each group of controls on a dark tile: #171717 (a display's
+  #0a0a0a) on the panel's #282828, about 0.7 unit apart and from the edges, corners about
+  0.3 unit. MODAL paints the same tiles with a drawing (SkSL) under all its widgets, as
+  Orbit and Halftime paint their backgrounds. A drawing's colors come out exactly as
+  written (Orbit's `.035, .044, .056` is #090b0e in its render). The shader uses only what
+  Orbit's, which compiles in Bitwig, uses. Each tile is its cells and 0.15 unit more, so
+  the panel is 122 wide.
+- Assumption, to check in Bitwig: the display draws no background of its own (in N10's
+  render it showed the panel's gray with no edge), so its tile's near-black shows through.
+  If it does draw one, the display stays #282828 inside the dark tile.
+- Knobs: `knob_style` 3 is the theme's Darkest (the order default, Lighter, Lightest,
+  Darkest: the Plug-in Panels framework's theme sheet), the black body N10 showed. Left
+  out, as Halftime and Normalizer leave it, the knob is Bitwig's default: gray body,
+  colored value arc.
+- Names: palette 6 renders white (#ffffff in FILAR's render); Bitwig's own knob names are
+  gray, and palette 8 renders #b8b8b8. Names use 8.
+- Spacing: Bitwig draws a knob at the top of its cell (a size-2 ring 11 units across, its
+  centre 5.4 under the cell's top; size 3, 15 across, 8.3 under). Freq Shifter+ puts a
+  name 6.2 units under a small knob's centre, in the ring's open bottom; N10's were about
+  9 under. Each name's label now lies over its knob cell's empty bottom rows (a small
+  knob's at row 10 of 12, a large one's at 15 of 18), and the small knobs sit on Freq
+  Shifter+'s rows (centres 9.4, 26.4, 43.4).
+- TRANSPOSE is back to unit 5, semitones (N5). N10 used 10, relative semitones, which
+  shows 12·log2 of the value: "−∞ st" at 0.
