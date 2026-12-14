@@ -1,0 +1,12 @@
+[package]
+name = "modal-ref"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Renders the Rust MODAL (softsystems-fx) for the Nitro port's offline comparison"
+
+[dependencies]
+softsystems-fx = { path = "/Volumes/Plexicon/CODING/Dev/nice-plug/crates/softsystems-fx", default-features = false, features = ["std", "modal"] }
+
+# standalone: never part of a parent workspace
+[workspace]

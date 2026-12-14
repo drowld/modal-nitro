@@ -1,0 +1,13 @@
+# built: everything here is made by tools/build_device.py and tools/offline/build.sh
+/build/
+/dist/
+/local/
+/tools/rust-ref/target/
+/tools/vendor/document_codec/target/
+# probes and experiments
+/scratch/
+# never: Bitwig's own files, keys, decompiled code
+*.jar
+keys.json
+# macOS
+.DS_Store

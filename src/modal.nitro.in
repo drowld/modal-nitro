@@ -1,0 +1,357 @@
+// MODAL: the modal resonator as a native Bitwig device.
+//
+// A line-for-line port of softsystems-fx's `modal` (Rust,
+// nice-plug/crates/softsystems-fx/src/modal/mod.rs and map.rs). The design dossier,
+// cumulus-*/docs/research/modal.md, is the source of truth; every deviation from the
+// Rust engine is in this repo's DECISIONS.md.
+//
+// 17 band-pass modes of one of six objects (morphable), each a trapezoidal state-variable
+// filter with a soft clip on its band-pass state inside the loop, so ∞ DECAY sustains,
+// bounded. One bank per channel; the banks share the coefficients.
+//
+// The tables are not written here: tools/gen_modal_nitro.py copies them from the Rust
+// crate's generated tables.rs into the init block (the @@TABLES@@ line).
+
+component modal
+{
+    audio_inport f32<2> in;
+    // The controls, in the units the panel shows (laws: DECISIONS.md, N2).
+    audio_inport f32 object = 6.0;           // 0…10, an object every 2 (6 = STRING)
+    audio_inport f32 pitch = 57.0;           // MIDI note, 10 Hz…10 kHz (57 = 220 Hz)
+    audio_inport f32 decay = 0.6153846;      // 0…1 position: 2^(13·v); ∞ from 0.999
+    audio_inport f32 material = -1.0;        // −3…+1
+    audio_inport f32 position = 0.2;         // strike position, 0.05…0.5 of the length
+    audio_inport f32 drive = 0.0;            // dB, ±24
+    audio_inport f32 level = 0.0;            // dB, ±24
+    audio_inport f32 mix = 1.0;              // 0…1, equal power
+    audio_inport f32 transpose = 0.0;        // semitones, ±24, whole steps
+
+    audio_outport f32<2> out;
+
+    const i32 N_MODES = 17;
+    const i32 N_OBJECTS = 6;
+    const i32 N_ROWS = 64;
+    const f32 INTERNAL_GAIN = 25.0;
+    const f32 INPUT_CLAMP = 4.0;
+    const f32 CLIP_LIN = 5.0;
+    const f32 CLIP_C1 = 25.0;
+    const f32 CLIP_C3 = 10.0;
+    const i32 UPDATE = 16;
+    const f32 GLIDE_S = 0.02;
+    const f32 MIX_S = 0.05;
+    const f32 DECAY_INFINITE_AT = 0.999;
+    const f64 PI = 3.141592653589793;
+    const f32 HALF_PI = 1.5707964;
+    const f64 C4_HZ = 261.63;
+    // the original's denormal guard, 1e-22 (Nitro has no exponent literals)
+    const f32 DENORMAL_GUARD = 0.0000000000000000000001;
+
+    // Tables, copied from the Rust crate in init: ratio[object][mode],
+    // amp[object][row][mode] (the 17 active modes of 21).
+    f32[N_OBJECTS * N_MODES] ratio_table;
+    f32[N_OBJECTS * N_ROWS * N_MODES] amp_table;
+
+    // Where the controls are heading (t_) and where they are (c_), in the units they
+    // glide in: pitch and decay as log2.
+    f32 t_object = 6.0;
+    f32 t_pitch_log2 = 7.78136;
+    f32 t_decay_log2 = 8.0;
+    i32 t_infinite = 0;
+    f32 t_material = -1.0;
+    f32 t_position = 0.2;
+    f32 t_drive = 1.0;
+    f32 t_level = 1.0;
+    f32 c_object = 6.0;
+    f32 c_pitch_log2 = 7.78136;
+    f32 c_decay_log2 = 8.0;
+    i32 c_infinite = 0;
+    f32 c_material = -1.0;
+    f32 c_position = 0.2;
+    f32 c_drive = 1.0;
+    f32 c_level = 1.0;
+
+    i32 fresh = 1;
+    i32 gliding = 0;
+    i32 countdown = 0;
+    i32 set_phase = 0;
+    f32 glide_a = 0.0;
+    f32 mix_k = 0.0;
+    f32 wet_t = 1.0;
+    f32 dry_t = 0.0;
+    f32 wet = 1.0;
+    f32 dry = 0.0;
+
+    // One mode's coefficients: g, g + k, 1 / ((g + k)·g + 1), level.
+    f32[N_MODES] coef_g;
+    f32[N_MODES] coef_gk;
+    f32[N_MODES] coef_h;
+    f32[N_MODES] coef_a;
+    // Filter state, one bank per channel.
+    f32[N_MODES] s1_l;
+    f32[N_MODES] s2_l;
+    f32[N_MODES] s1_r;
+    f32[N_MODES] s2_r;
+
+    f32 clampf(f32 v, f32 lo, f32 hi)
+    {
+        return fmax(lo, fmin(hi, v));
+    }
+
+    i32 imin(i32 a, i32 b)
+    {
+        return a < b ? a : b;
+    }
+
+    // Rust's f32::round: half away from zero.
+    f32 round_away(f32 v)
+    {
+        return v >= 0.0 ? floor(v + 0.5) : 0.0 - floor(0.5 - v);
+    }
+
+    f32 db_to_gain(f32 db)
+    {
+        return pow(10.0, db / 20.0);
+    }
+
+    // The in-loop clip: linear within ±5, then ±10 − 25/bp (asymptote ±10).
+    f32 clip(f32 bp)
+    {
+        f32 y = bp;
+        if (bp > CLIP_LIN)
+            y = CLIP_C1 / (0.0 - bp) + CLIP_C3;
+        else if (bp < 0.0 - CLIP_LIN)
+            y = CLIP_C1 / (0.0 - bp) - CLIP_C3;
+        return y;
+    }
+
+    // The output gain for DRIVE and LEVEL (Rust `out_gain`, full take-back off).
+    f32 out_gain(f32 d, f32 l)
+    {
+        return l / fmin(d, sqrt(d));
+    }
+
+    // The Q law (dossier §6.2).
+    f64 q_law(f64 ratio, f64 pitch_hz, f64 dec, f64 material_v)
+    {
+        f64 p = pitch_hz / C4_HZ;
+        f64 m = fmax(-10.0, fmin(10.0, material_v));
+        f64 q = 0.0;
+        if (m <= 0.0)
+            q = pow(ratio * p, m + 1.0) * dec;
+        else
+            q = ratio * p * dec * pow(0.05 * p * ratio, m);
+        return q;
+    }
+
+    f64 amp_at(i32 k, i32 r0, i32 r1, f64 fr, i32 n)
+    {
+        f64 a0 = amp_table[(k * N_ROWS + r0) * N_MODES + n].f64;
+        f64 a1 = amp_table[(k * N_ROWS + r1) * N_MODES + n].f64;
+        return (1.0 - fr) * a0 + fr * a1;
+    }
+
+    // The modes' coefficients from the current controls (dossier §6.2), in f64 as the
+    // reference model.
+    void update_coefs()
+    {
+        // morph: STRING → BAR uses w² (the original's own curve)
+        f32 t = clampf(c_object * 0.5, 0.0, 5.0);
+        i32 i = imin(t.i32, 5);
+        f32 w32 = t - i.f32;
+        if (i == 3)
+            w32 = w32 * w32;
+        i32 j = (1.0 - w32 == 1.0) ? i : imin(i + 1, 5);
+        f64 w = w32.f64;
+
+        // the position folds at the middle and reads between two of the 64 rows
+        f64 pos = clampf(c_position, 0.0, 1.0).f64;
+        if (pos > 0.5)
+            pos = 1.0 - pos;
+        f64 row = pos * 126.0;
+        i32 r0 = imin(row.i32, N_ROWS - 1);
+        f64 fr = row - r0.f64;
+        i32 r1 = fr != 0.0 ? imin(r0 + 1, N_ROWS - 1) : r0;
+
+        f64 pitch_hz = exp2(c_pitch_log2.f64);
+        f64 dec = exp2(c_decay_log2.f64);
+        f64 sr = EC.samplerate.f64;
+        f64 fmax_hz = sr >= 40000.0 ? 20000.0 : 0.45 * sr;
+        f64 material_v = c_material.f64;
+        for (i32 n = 0; n < N_MODES; n++)
+        {
+            f64 ratio = (1.0 - w) * ratio_table[i * N_MODES + n].f64 + w * ratio_table[j * N_MODES + n].f64;
+            f64 a = (1.0 - w) * amp_at(i, r0, r1, fr, n) + w * amp_at(j, r0, r1, fr, n);
+            // modes above fmax are not dropped: they all ring at fmax (the original's)
+            f64 f = pitch_hz * ratio;
+            f = f >= 1.0 ? fmin(f, fmax_hz) : 1.0;
+            f64 k = c_infinite != 0 ? 0.0 : 1.0 / q_law(ratio, pitch_hz, dec, material_v);
+            f64 arg = fmin(0.49 * sr, f) * PI / sr;
+            f64 g = sin(arg) / cos(arg);
+            coef_g[n] = g.f32;
+            coef_gk[n] = (g + k).f32;
+            coef_h[n] = (1.0 / ((g + k) * g + 1.0)).f32;
+            coef_a[n] = (a / ratio / INTERNAL_GAIN.f64).f32;
+        }
+    }
+
+    // One glide step toward the targets; 1 once every control has arrived.
+    i32 glide_step(f32 a)
+    {
+        i32 done = 1;
+        c_object += a * (t_object - c_object);
+        if (fabs(t_object - c_object) > 0.0001) done = 0; else c_object = t_object;
+        c_pitch_log2 += a * (t_pitch_log2 - c_pitch_log2);
+        if (fabs(t_pitch_log2 - c_pitch_log2) > 0.00001) done = 0; else c_pitch_log2 = t_pitch_log2;
+        c_decay_log2 += a * (t_decay_log2 - c_decay_log2);
+        if (fabs(t_decay_log2 - c_decay_log2) > 0.0001) done = 0; else c_decay_log2 = t_decay_log2;
+        c_material += a * (t_material - c_material);
+        if (fabs(t_material - c_material) > 0.0001) done = 0; else c_material = t_material;
+        c_position += a * (t_position - c_position);
+        if (fabs(t_position - c_position) > 0.00001) done = 0; else c_position = t_position;
+        c_drive += a * (t_drive - c_drive);
+        if (fabs(t_drive - c_drive) > 0.00001) done = 0; else c_drive = t_drive;
+        c_level += a * (t_level - c_level);
+        if (fabs(t_level - c_level) > 0.00001) done = 0; else c_level = t_level;
+        // ∞ switches at once (it isn't a value to glide through)
+        c_infinite = t_infinite;
+        return done;
+    }
+
+    // New settings from the controls (Rust `Modal::set` with `map::settings`): the
+    // first call snaps, later ones glide; the mix glides; ∞ switches at once.
+    void apply_settings(f32 v_object, f32 v_pitch, f32 v_decay, f32 v_material, f32 v_position,
+                        f32 v_drive, f32 v_level, f32 v_mix, f32 v_transpose)
+    {
+        f32 m = clampf(v_mix, 0.0, 1.0) * HALF_PI;
+        wet_t = sin(m);
+        dry_t = cos(m);
+
+        // the pitch that plays: the note, then TRANSPOSE, held inside 10 Hz…10 kHz
+        f32 base = 440.0 * exp2((v_pitch - 69.0) / 12.0);
+        f32 st = round_away(clampf(v_transpose, -24.0, 24.0));
+        f32 played = clampf(base * exp2(st / 12.0), 10.0, 10000.0);
+
+        f32 dv = clampf(v_decay, 0.0, 1.0);
+        i32 inf = dv >= DECAY_INFINITE_AT ? 1 : 0;
+        f32 dlog = 13.0;
+        if (inf == 0)
+            dlog = log2(clampf(exp2(13.0 * dv), 1.0, 8192.0));
+
+        f32 n_object = clampf(v_object, 0.0, 10.0);
+        f32 n_pitch = log2(played);
+        f32 n_material = clampf(v_material, -3.0, 1.0);
+        f32 n_position = clampf(v_position, 0.05, 0.5);
+        f32 n_drive = db_to_gain(clampf(v_drive, -24.0, 24.0));
+        f32 n_level = db_to_gain(clampf(v_level, -24.0, 24.0));
+
+        if (fresh != 0)
+        {
+            // the first settings: no glide from the defaults
+            fresh = 0;
+            t_object = n_object; c_object = n_object;
+            t_pitch_log2 = n_pitch; c_pitch_log2 = n_pitch;
+            t_decay_log2 = dlog; c_decay_log2 = dlog;
+            t_infinite = inf; c_infinite = inf;
+            t_material = n_material; c_material = n_material;
+            t_position = n_position; c_position = n_position;
+            t_drive = n_drive; c_drive = n_drive;
+            t_level = n_level; c_level = n_level;
+            wet = wet_t;
+            dry = dry_t;
+            gliding = 0;
+            update_coefs();
+        }
+        else if (n_object != t_object || n_pitch != t_pitch_log2 || dlog != t_decay_log2
+                 || inf != t_infinite || n_material != t_material || n_position != t_position
+                 || n_drive != t_drive || n_level != t_level)
+        {
+            t_object = n_object;
+            t_pitch_log2 = n_pitch;
+            t_decay_log2 = dlog;
+            t_infinite = inf;
+            t_material = n_material;
+            t_position = n_position;
+            t_drive = n_drive;
+            t_level = n_level;
+            gliding = 1;
+        }
+    }
+
+    init
+    {
+        f32 sr = EC.samplerate.f32;
+        glide_a = 1.0 - exp(0.0 - UPDATE.f32 / (GLIDE_S * sr));
+        mix_k = 1.0 - exp(0.0 - 1.0 / (MIX_S * sr));
+        fresh = 1;
+        gliding = 0;
+        countdown = 0;
+        set_phase = 0;
+        for (i32 n = 0; n < N_MODES; n++)
+        {
+            s1_l[n] = 0.0;
+            s2_l[n] = 0.0;
+            s1_r[n] = 0.0;
+            s2_r[n] = 0.0;
+            coef_g[n] = 0.0;
+            coef_gk[n] = 0.0;
+            coef_h[n] = 0.0;
+            coef_a[n] = 0.0;
+        }
+        // @@TABLES@@
+    }
+
+    process
+    {
+        f32<2> x = in;
+        // The controls are read every UPDATE samples, as a host block would hand them over.
+        if (set_phase == 0)
+            apply_settings(object, pitch, decay, material, position, drive, level, mix, transpose);
+        set_phase++;
+        if (set_phase >= UPDATE)
+            set_phase = 0;
+
+        if (gliding != 0)
+        {
+            if (countdown == 0)
+            {
+                countdown = UPDATE;
+                i32 arrived = glide_step(glide_a);
+                update_coefs();
+                gliding = arrived != 0 ? 0 : 1;
+            }
+            countdown--;
+        }
+
+        f32 d = c_drive;
+        f32 og = out_gain(c_drive, c_level);
+
+        // left bank
+        f32 xl = clampf(x[0] * d, 0.0 - INPUT_CLAMP, INPUT_CLAMP) * INTERNAL_GAIN;
+        f32 yl = 0.0;
+        for (i32 n = 0; n < N_MODES; n++)
+        {
+            f32 v = coef_h[n] * coef_g[n] * ((xl - s2_l[n]) - s1_l[n] * coef_gk[n]);
+            f32 bp = clip(v + s1_l[n]);
+            s1_l[n] = bp + v;
+            s2_l[n] = (s2_l[n] + DENORMAL_GUARD) + coef_g[n] * (bp + bp);
+            yl += bp * coef_a[n];
+        }
+        // right bank
+        f32 xr = clampf(x[1] * d, 0.0 - INPUT_CLAMP, INPUT_CLAMP) * INTERNAL_GAIN;
+        f32 yr = 0.0;
+        for (i32 n = 0; n < N_MODES; n++)
+        {
+            f32 v = coef_h[n] * coef_g[n] * ((xr - s2_r[n]) - s1_r[n] * coef_gk[n]);
+            f32 bp = clip(v + s1_r[n]);
+            s1_r[n] = bp + v;
+            s2_r[n] = (s2_r[n] + DENORMAL_GUARD) + coef_g[n] * (bp + bp);
+            yr += bp * coef_a[n];
+        }
+
+        wet += mix_k * (wet_t - wet);
+        dry += mix_k * (dry_t - dry);
+        f32 wl = yl * og;
+        f32 wr = yr * og;
+        out = <x[0] * dry + wl * wet, x[1] * dry + wr * wet>;
+    }
+}
