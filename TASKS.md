@@ -16,8 +16,9 @@
       - the display shows the spectrum, Hz axes and the mode lines on its peaks, and they
         move with OBJECT, PITCH and TRANSPOSE;
       - dragging the PITCH line sets PITCH;
-      - the OBJECT slider and its six names line up; RESONATOR and OUTPUT titles show;
-      - colors and sizes look right next to Bitwig's own devices.
+      - the layout of N10: object name over the display changes with OBJECT; TRANSPOSE
+        shows and edits as a number; the three color groups; knob sizes fill their cells;
+      - colors and sizes look right next to Polymer and Freq Shifter+.
 
 ## Next
 
@@ -51,7 +52,7 @@ javac --release 22 -cp "$BW/bitwig.jar:$BW/libs.jar" -d local/hostscan tools/hos
 - [x] 2026-12-14: our own device builder → `dist/MODAL.bwdevice`: 9 parameters, native
       knobs and labels, document read back and checked against published schemas.
 - [x] 2026-12-14: native panel (N9): display with live spectrum, 17 mode lines and a
-      draggable PITCH line; OBJECT slider; RESONATOR and OUTPUT sections; PITCH in Hz (N8).
+      draggable PITCH line; PITCH in Hz (N8). Layout redone as Bitwig's own devices (N10).
       Expressions checked against the model; lines on the compiled DSP's peaks (≤ 0.06 cents).
 - [x] 2026-12-14: private GitHub repository `drowld/modal-nitro`, a devices source for the
       Patchbay Launcher (build in `Bitwig-6.1.10/`; README, "Install").

@@ -117,6 +117,27 @@ encrypted and were not opened.
   every line sat within 0.06 cents of a peak of the compiled DSP, 7 cases at 48 kHz.
 - The lines show where each mode is tuned, not how loud: the loudness comes from the
   6×64×17 amplitude table, too large for expressions. The spectrum shows what rings.
-- OBJECT is a horizontal slider with the six objects named under it; the other controls are
-  knobs with their own titles, in two titled sections, RESONATOR and OUTPUT. PITCH's knob
-  and its line share one color. Flat colors only, from Bitwig's palette.
+- The controls' layout is N10 (it replaced a first one: a 170-wide panel with an OBJECT
+  slider and two titled sections, which the owner found ugly).
+
+## N10. The panel laid out like Bitwig's own devices (2026-12-14)
+
+The first panel was laid out without seeing Bitwig render it, and the owner found it ugly.
+This one copies what Bitwig's own devices do, from Bitwig's official Bitwig 6 screenshots of
+Polymer and Freq Shifter+, and uses only widget settings seen rendered in published devices
+(polarity/bitwig-devices previews of Orbit, FILAR and Rivet):
+
+- 124 × 53, about Orbit's width (128), instead of 170.
+- The display on the left, tall (58 × 47), with the nearest object's name over it in orange
+  (six labels, one shown by OBJECT, as Stutter shows labels) and TRANSPOSE as a number
+  field beside it, as Polymer shows "0.00 st" under its oscillator.
+- A column of two large knobs, Pitch and Decay (knob size 3 in a 25 × 18 cell, Orbit's),
+  and two columns of three small ones (size 2, 17 × 13): Object, Material, Position, then
+  Drive, Level, Mix, as Freq Shifter+ stacks its knobs in columns.
+- Each knob's name is a label under it, in normal case, as in Orbit's render and
+  Polymer; no knob titles, no boxed sections.
+- One arc color per group, as Polymer colors its sections: tuning orange (1), the body
+  teal (11), the output red (0). The palette numbers were matched to rendered previews:
+  0 red, 1 orange, 6 light gray, 8 dim gray, 11 teal.
+- Unverified until seen in Bitwig: how a size-2 knob fills a 13-high cell, and the
+  spectrum's color 8 (the palette was checked on labels, arcs and lines, not spectra).

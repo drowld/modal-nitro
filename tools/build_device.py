@@ -192,57 +192,48 @@ def layout(x, y, w, h) -> Obj:
             .add('width#6217', 'Int16', w).add('height#6218', 'Int16', h))
 
 
-KNOB_W, KNOB_H = 19, 15  # knob_size 2, with its title drawn by the knob
+# Knob cells, as published devices that render like Bitwig's own size them (Orbit): a
+# knob without a title, its name in a label right under it.
+KNOB_LARGE = (3, 25, 18)   # knob_size, cell width, cell height
+KNOB_SMALL = (2, 17, 13)
+LABEL_H = 4
 
 
-def knob(atom: Obj, title: str, tooltip: str, x: int, y: int, pie_color: int) -> Obj:
+def knob(atom: Obj, tooltip: str, x: int, y: int, size: tuple, pie_color: int) -> Obj:
+    code, w, h = size
     return (Obj(1687, 'knob_panel_item')
-            .add('layout_settings#6226', 'Object', layout(x, y, KNOB_W, KNOB_H))
+            .add('layout_settings#6226', 'Object', layout(x, y, w, h))
             .add('is_visible#6309', 'Bool', True).add('is_enabled#6310', 'Bool', True)
             .add('tooltip_text#6867', 'String', tooltip)
             .add('data_model#6220', 'ObjectRef', atom)
-            .add('title#6241', 'String', title)
-            .add('knob_size#6223', 'Byte', 2)
+            .add('title#6241', 'String', '')
+            .add('knob_size#6223', 'Byte', code)
             .add('show_value_popup#10569', 'Bool', True)
             .add('attribute_id#11012', 'Int16', 712)  # the atom's value#712
             .add('knob_style#7055', 'Byte', 3)
-            .add('label_color#7056', 'Int16', 6).add('pie_color#7057', 'Int16', pie_color))
+            .add('label_color#7056', 'Int16', COLOR_TEXT).add('pie_color#7057', 'Int16', pie_color))
 
 
-def label(text: str, x: int, y: int, w: int, h: int = 4) -> Obj:
+def label(text: str, x: int, y: int, w: int, h: int = LABEL_H, color: int = 6) -> Obj:
     return (Obj(1683, 'label_panel_item')
             .add('layout_settings#6226', 'Object', layout(x, y, w, h))
-            .add('text#6219', 'String', text).add('color#6520', 'Int16', 6)
-            .add('horizontal_alignment#6400', 'Byte', 1).add('vertical_alignment#6401', 'Byte', 1))
+            .add('text#6219', 'String', text).add('color#6520', 'Int16', color)
+            .add('horizontal_alignment#6400', 'Byte', 1).add('vertical_alignment#6401', 'Byte', 1)
+            .add('is_visible#6309', 'Bool', True))
 
 
-def slider(atom: Obj, tooltip: str, x: int, y: int, w: int, h: int, color: int) -> Obj:
-    return (Obj(1685, 'slider_panel_item')
-            .add('layout_settings#6226', 'Object', layout(x, y, w, h))
+def number_field(atom: Obj, tooltip: str, x: int, y: int, w: int, color: int) -> Obj:
+    """A value shown as text, dragged or typed (as OTT's)."""
+    return (Obj(1713, 'number_field_panel_item')
+            .add('layout_settings#6226', 'Object', layout(x, y, w, LABEL_H))
             .add('is_visible#6309', 'Bool', True).add('is_enabled#6310', 'Bool', True)
             .add('tooltip_text#6867', 'String', tooltip)
-            .add('help_id#10543', 'String', '').add('help_location#10546', 'Byte', 0)
             .add('data_model#6220', 'ObjectRef', atom)
-            .add('is_horizontal#6244', 'Bool', True)
-            .add('allow_jump#11134', 'Bool', True)
-            .add('style#6263', 'Byte', 1)
-            .add('color#7525', 'Int16', color)
-            .add('show_value_popup#10599', 'Bool', True)
-            .add('show_value_popup_above#12358', 'Bool', True))
-
-
-def section(title: str, x: int, y: int, w: int, h: int, items: list) -> Obj:
-    """A bordered, titled group of panel items (coordinates inside it are its own)."""
-    return (Obj(1681, 'grid_panel_item')
-            .add('layout_settings#6226', 'Object', layout(x, y, w, h))
-            .add('is_visible#6309', 'Bool', True).add('is_enabled#6310', 'Bool', True)
-            .add('items#6221', 'ObjectList', items)
-            .add('border_style#6228', 'Byte', 1)
-            .add('corner_radius#10212', 'Byte', 1)
-            .add('title#6242', 'String', title)
-            .add('show_title#6243', 'Bool', True)
-            .add('title_color#6522', 'Byte', 6)
-            .add('brightness#6245', 'Byte', 1))
+            .add('style#6540', 'Byte', 1)
+            .add('show_value_bar#6581', 'Bool', False)
+            .add('color#7526', 'Int16', color)
+            .add('text_alignment#10029', 'Byte', 1)
+            .add('value_text#10034', 'String', ''))
 
 
 def stacked() -> Obj:
@@ -349,21 +340,31 @@ PARAMS = [
     Param('TRANSPOSE', 'Transpose', -24.0, 24.0, 0.0, UNIT_SEMITONES_RELATIVE, 0, ORIGIN_CENTER),
 ]
 NITRO_INPUTS = ['in'] + [p.ident.lower() for p in PARAMS]
-OBJECT_NAMES = ['MEMBRANE', 'DRUM', 'PLATE', 'STRING', 'BAR', 'MARIMBA']  # at OBJECT 0, 2, … 10
 N_MODES = 17
 
 # The panel, in grid units (a device panel is 53 high). Display on top, OBJECT under it,
 # then two titled sections. Colors are Bitwig's palette indices: PITCH's knob and its line
 # in the display share one.
-PANEL_W, PANEL_H = 170, 53
-DISPLAY = (1, 1, 168, 22)
+# Bitwig's palette, as seen rendered in published devices (Rivet, FILAR, Orbit): 0 red,
+# 1 orange, 6 light gray (the default text), 8 dim gray, 11 teal.
+RED, ORANGE, GRAY, DIM, TEAL = 0, 1, 6, 8, 11
+COLOR_TEXT = GRAY
+
+# The panel, in grid units (a device panel is 53 high), laid out as Bitwig's own devices
+# are (Polymer, Freq Shifter+): the display on the left with the object's name over it,
+# then a column of two large knobs and two columns of three small ones. One color per
+# group: tuning orange, the body teal, the output red (N10).
+PANEL_W, PANEL_H = 124, 53
+DISPLAY = (1, 5, 58, 47)
+HEADER_Y = 1
 X_HI = round(note(20_000.0), 4)             # modes ring up to 20 kHz: the display shows them
 DB_LO, DB_HI = -96.0, 6.0                   # the display's level axis
-OBJECT_ROW_Y, SLIDER_X, SLIDER_W = 24, 14, 143
-SECTIONS_Y, SECTIONS_H, KNOB_Y = 33, 20, 4
-RESONATOR = (1, 102, ['PITCH', 'TRANSPOSE', 'DECAY', 'MATERIAL', 'POSITION'])
-OUTPUT = (104, 65, ['DRIVE', 'LEVEL', 'MIX'])
-COLOR_SPECTRUM, COLOR_MODES, COLOR_PITCH, COLOR_DEFAULT = 0, 1, 3, 6
+LARGE_COLUMN = (61, [('PITCH', 2), ('DECAY', 27)], ORANGE)
+SMALL_COLUMNS = [(88, ['OBJECT', 'MATERIAL', 'POSITION'], TEAL),
+                 (106, ['DRIVE', 'LEVEL', 'MIX'], RED)]
+SMALL_STEP = 17                             # knob 13 + label 4
+COLOR_SPECTRUM, COLOR_MODES, COLOR_PITCH_LINE = DIM, ORANGE, GRAY
+OBJECT_TITLES = ['Membrane', 'Drum', 'Plate', 'String', 'Bar', 'Marimba']
 
 
 def ratios() -> list[list[float]]:
@@ -456,7 +457,7 @@ def display(layers: list) -> Obj:
             .add('x_domain#6506', 'Byte', DOMAIN_PITCH).add('x_unit#6507', 'Byte', UNIT_HERTZ)
             .add('y_min#6508', 'Double', DB_LO).add('y_max#6509', 'Double', DB_HI)
             .add('y_domain#6510', 'Byte', DOMAIN_DECIBEL).add('y_unit#6511', 'Byte', UNIT_DECIBEL)
-            .add('left_margin_visible#10289', 'Bool', True)
+            .add('left_margin_visible#10289', 'Bool', False)
             .add('right_margin_visible#10290', 'Bool', False)
             .add('top_margin_visible#10291', 'Bool', False)
             .add('bottom_margin_visible#10292', 'Bool', True))
@@ -477,28 +478,33 @@ def panel(atoms: dict, analyser: Obj) -> Obj:
         expressions += [expression(where, a, ATTR_POINT_X), expression(where, b, ATTR_POINT_X),
                         # modes above the display (BAR's and MARIMBA's top ones) are not drawn
                         expression(f'{where} < {num(X_HI)}', line, ATTR_VISIBLE)]
-    pitch_line = handle_line(atoms['PITCH'], 'Pitch: drag to tune', 57.0, COLOR_PITCH)
+    pitch_line = handle_line(atoms['PITCH'], 'Pitch: drag to tune', 57.0, COLOR_PITCH_LINE)
     layers.append(pitch_line)
     expressions.append(expression('PITCH', pitch_line, ATTR_LINE_OFFSET))
     items = [display(layers)]
 
-    # OBJECT: a slider across, the six objects named where they sit
-    items.append(label('OBJECT', 1, OBJECT_ROW_Y, SLIDER_X - 2))
-    items.append(slider(atoms['OBJECT'], 'Object: morphs through the six', SLIDER_X, OBJECT_ROW_Y,
-                        SLIDER_W, 4, COLOR_DEFAULT))
-    for k, name in enumerate(OBJECT_NAMES):
-        centre = SLIDER_X + round(SLIDER_W * k / 5)
-        x = min(max(centre - 11, 1), PANEL_W - 23)
-        items.append(label(name, x, OBJECT_ROW_Y + 4, 22))
+    # over the display: the nearest object's name (one label each, shown by OBJECT, as
+    # Stutter shows its labels) and TRANSPOSE as a number, as Polymer's "0.00 st"
+    dx, _, dw, _ = DISPLAY
+    for k, name in enumerate(OBJECT_TITLES):
+        title = label(name, dx, HEADER_Y, dw - 16, color=ORANGE)
+        items.append(title)
+        expressions.append(expression(f'(OBJECT * 0.5 + 0.5).floor == {k}', title, ATTR_VISIBLE))
+    items.append(number_field(atoms['TRANSPOSE'], 'Transpose (semitones)', dx + dw - 14, HEADER_Y, 14,
+                              ORANGE))
 
     by_ident = {p.ident: p for p in PARAMS}
-    for title, (x, w, idents) in (('RESONATOR', RESONATOR), ('OUTPUT', OUTPUT)):
-        knobs = []
-        for k, ident in enumerate(idents):
+    x, column, color = LARGE_COLUMN
+    _, w, h = KNOB_LARGE
+    for ident, y in column:
+        p = by_ident[ident]
+        items += [knob(atoms[ident], p.name, x, y, KNOB_LARGE, color), label(p.name, x, y + h, w)]
+    _, w, h = KNOB_SMALL
+    for x, column, color in SMALL_COLUMNS:
+        for k, ident in enumerate(column):
             p = by_ident[ident]
-            color = COLOR_PITCH if ident == 'PITCH' else COLOR_DEFAULT
-            knobs.append(knob(atoms[ident], p.name, p.name, 1 + k * 20, KNOB_Y, color))
-        items.append(section(title, x, SECTIONS_Y, w, SECTIONS_H, knobs))
+            y = 1 + k * SMALL_STEP
+            items += [knob(atoms[ident], p.name, x, y, KNOB_SMALL, color), label(p.name, x, y + h, w)]
 
     grid = (Obj(1681, 'grid_panel_item')
             .add('layout_settings#6226', 'NullObject')
